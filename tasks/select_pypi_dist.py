@@ -1,15 +1,14 @@
-# Select a subset of specifiers
+# Writes dist_sample.txt: 500 random valid requirements from a PyPI dump.
+# Get the dump with:
+# curl -L
+# https://github.com/pypi-data/pypi-json-data/releases/download/latest/pypi-data.sqlite.gz
+# | gzip -d > pypi-data.sqlite
 
 import json
 import random
 import sqlite3
 
 from packaging.requirements import InvalidRequirement, Requirement
-
-# Get data with:
-# curl -L
-# https://github.com/pypi-data/pypi-json-data/releases/download/latest/pypi-data.sqlite.gz
-# | gzip -d > pypi-data.sqlite
 
 
 def valid_requirement(req: str) -> bool:
@@ -21,14 +20,12 @@ def valid_requirement(req: str) -> bool:
 
 
 with sqlite3.connect("pypi-data.sqlite") as conn:
-    NESTED_DIST = (
-        sublist
-        for row in conn.execute("SELECT requires_dist FROM projects")
-        if (sublist := json.loads(row[0]))
-    )
-    ALL_DIST_W_INVALID = {item for sublist in NESTED_DIST for item in sublist}
-    ALL_DIST = {r for r in ALL_DIST_W_INVALID if valid_requirement(r)}
+    ALL_DIST = {
+        req
+        for (requires_dist,) in conn.execute("SELECT requires_dist FROM projects")
+        for req in json.loads(requires_dist) or ()
+    }
 
-dist = random.sample(list(ALL_DIST), 500)
+dist = random.sample([req for req in ALL_DIST if valid_requirement(req)], 500)
 with open("dist_sample.txt", "w") as f:
     f.writelines(f"{v}\n" for v in dist)

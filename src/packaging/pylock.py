@@ -1,9 +1,3 @@
-"""Read, validate, and select from pylock files.
-
-The public data model classes are frozen, keyword-only dataclasses whose
-attributes correspond to fields in the pylock file specification.
-"""
-
 from __future__ import annotations
 
 __lazy_modules__ = {
@@ -23,13 +17,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import (
-    TYPE_CHECKING,
-    Any,
-    Protocol,
-    TypeVar,
-    cast,
-)
+from typing import TYPE_CHECKING, Any, ClassVar
 from urllib.parse import unquote, urlparse
 
 from .markers import (
@@ -52,7 +40,6 @@ from .version import Version
 
 if TYPE_CHECKING:  # pragma: no cover
     from collections.abc import Collection, Iterator
-    from collections.abc import Set as AbstractSet
     from pathlib import Path
 
     from typing_extensions import Self
@@ -80,239 +67,23 @@ def __dir__() -> list[str]:
     return __all__
 
 
-_T = TypeVar("_T")
-_T2 = TypeVar("_T2")
-
-
-class _FromMappingProtocol(Protocol):  # pragma: no cover
-    @classmethod
-    def _from_dict(cls, d: Mapping[str, Any]) -> Self: ...
-
-
-_FromMappingProtocolT = TypeVar("_FromMappingProtocolT", bound=_FromMappingProtocol)
-
-
-_PYLOCK_FILE_NAME_RE = re.compile(r"^pylock\.([^.]+)\.toml$")
-
-
 def is_valid_pylock_path(path: Path) -> bool:
-    """Check if the given path is a valid pylock file path."""
-    return path.name == "pylock.toml" or bool(_PYLOCK_FILE_NAME_RE.fullmatch(path.name))
-
-
-def _toml_key(key: str) -> str:
-    return key.replace("_", "-")
-
-
-def _toml_value(key: str, value: Any) -> Any:  # noqa: ANN401
-    if isinstance(value, (Version, Marker, SpecifierSet)):
-        return str(value)
-    if isinstance(value, Sequence) and key == "environments":
-        return [str(v) for v in value]
-    return value
-
-
-def _toml_dict_factory(data: list[tuple[str, Any]]) -> dict[str, Any]:
-    return {
-        _toml_key(key): _toml_value(key, value)
-        for key, value in data
-        if value is not None
-    }
-
-
-def _get(d: Mapping[str, Any], expected_type: type[_T], key: str) -> _T | None:
-    """Get a value from the dictionary and verify it's the expected type."""
-    if (value := d.get(key)) is None:
-        return None
-    if not isinstance(value, expected_type) or (
-        # Special case: bool is a subclass of int, but TOML distinguishes the two
-        expected_type is int and isinstance(value, bool)
-    ):
-        raise PylockValidationError(
-            f"Unexpected type {type(value).__name__} "
-            f"(expected {expected_type.__name__})",
-            context=key,
-        )
-    return value
-
-
-def _get_required(d: Mapping[str, Any], expected_type: type[_T], key: str) -> _T:
-    """Get a required value from the dictionary and verify it's the expected type."""
-    if (value := _get(d, expected_type, key)) is None:
-        raise _PylockRequiredKeyError(key)
-    return value
-
-
-def _get_sequence(
-    d: Mapping[str, Any], expected_item_type: type[_T], key: str
-) -> Sequence[_T] | None:
-    """Get a list value from the dictionary and verify it's the expected items type."""
-    if (value := _get(d, Sequence, key)) is None:  # type: ignore[type-abstract]
-        return None
-    if isinstance(value, (str, bytes)):
-        # special case: str and bytes are Sequences, but we want to reject it
-        raise PylockValidationError(
-            f"Unexpected type {type(value).__name__} (expected Sequence)",
-            context=key,
-        )
-    for i, item in enumerate(value):
-        if not isinstance(item, expected_item_type):
-            raise PylockValidationError(
-                f"Unexpected type {type(item).__name__} "
-                f"(expected {expected_item_type.__name__})",
-                context=f"{key}[{i}]",
-            )
-    return value
-
-
-def _get_as(
-    d: Mapping[str, Any],
-    expected_type: type[_T],
-    target_type: Callable[[_T], _T2],
-    key: str,
-) -> _T2 | None:
-    """Get a value from the dictionary, verify it's the expected type,
-    and convert to the target type.
-
-    This assumes the target_type constructor accepts the value.
-    """
-    if (value := _get(d, expected_type, key)) is None:
-        return None
-    try:
-        return target_type(value)
-    except Exception as e:
-        raise PylockValidationError(e, context=key) from e
-
-
-def _get_required_as(
-    d: Mapping[str, Any],
-    expected_type: type[_T],
-    target_type: Callable[[_T], _T2],
-    key: str,
-) -> _T2:
-    """Get a required value from the dict, verify it's the expected type,
-    and convert to the target type."""
-    if (value := _get_as(d, expected_type, target_type, key)) is None:
-        raise _PylockRequiredKeyError(key)
-    return value
-
-
-def _get_sequence_as(
-    d: Mapping[str, Any],
-    expected_item_type: type[_T],
-    target_item_type: Callable[[_T], _T2],
-    key: str,
-) -> list[_T2] | None:
-    """Get list value from dictionary and verify expected items type."""
-    if (value := _get_sequence(d, expected_item_type, key)) is None:
-        return None
-    result = []
-    try:
-        for item in value:
-            typed_item = target_item_type(item)
-            result.append(typed_item)
-    except Exception as e:
-        raise PylockValidationError(e, context=f"{key}[{len(result)}]") from e
-    return result
-
-
-def _get_object(
-    d: Mapping[str, Any], target_type: type[_FromMappingProtocolT], key: str
-) -> _FromMappingProtocolT | None:
-    """Get a dictionary value from the dictionary and convert it to a dataclass."""
-    if (value := _get(d, Mapping, key)) is None:  # type: ignore[type-abstract]
-        return None
-    try:
-        return target_type._from_dict(value)
-    except Exception as e:
-        raise PylockValidationError(e, context=key) from e
-
-
-def _get_sequence_of_objects(
-    d: Mapping[str, Any], target_item_type: type[_FromMappingProtocolT], key: str
-) -> list[_FromMappingProtocolT] | None:
-    """Get a list value from the dictionary and convert its items to a dataclass."""
-    if (value := _get_sequence(d, Mapping, key)) is None:  # type: ignore[type-abstract]
-        return None
-    result: list[_FromMappingProtocolT] = []
-    try:
-        for item in value:
-            typed_item = target_item_type._from_dict(item)
-            result.append(typed_item)
-    except Exception as e:
-        raise PylockValidationError(e, context=f"{key}[{len(result)}]") from e
-    return result
-
-
-def _get_required_sequence_of_objects(
-    d: Mapping[str, Any], target_item_type: type[_FromMappingProtocolT], key: str
-) -> Sequence[_FromMappingProtocolT]:
-    """Get a required list value from the dictionary and convert its items to a
-    dataclass."""
-    if (result := _get_sequence_of_objects(d, target_item_type, key)) is None:
-        raise _PylockRequiredKeyError(key)
-    return result
-
-
-def _validate_normalized_name(name: str) -> NormalizedName:
-    """Validate that a string is a NormalizedName."""
-    if not is_normalized_name(name):
-        raise PylockValidationError(f"Name {name!r} is not normalized")
-    return NormalizedName(name)
-
-
-def _validate_path_url(path: str | None, url: str | None) -> None:
-    if not path and not url:
-        raise PylockValidationError("path or url must be provided")
-
-
-def _path_name(path: str | None) -> str | None:
-    if not path:
-        return None
-    # If the path is relative it MAY use POSIX-style path separators explicitly
-    # for portability
-    return path.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
-
-
-def _url_name(url: str | None) -> str | None:
-    if not url:
-        return None
-    url_path = urlparse(url).path
-    # The last path component is percent-encoded, so decode it to the file name
-    return unquote(url_path.rsplit("/", 1)[-1])
-
-
-def _validate_hashes(hashes: Mapping[str, Any]) -> Mapping[str, Any]:
-    if not hashes:
-        raise PylockValidationError("At least one hash must be provided")
-    if not all(isinstance(hash_val, str) for hash_val in hashes.values()):
-        raise PylockValidationError("Hash values must be strings")
-    return hashes
+    return path.name == "pylock.toml" or bool(
+        re.fullmatch(r"pylock\.([^.]+)\.toml", path.name)
+    )
 
 
 class PylockValidationError(Exception):
-    """Raised when input data is not spec-compliant."""
-
     context: str | None = None
     message: str
 
-    def __init__(
-        self,
-        cause: str | Exception,
-        *,
-        context: str | None = None,
-    ) -> None:
+    def __init__(self, cause: str | Exception, *, context: str | None = None) -> None:
+        self.message = str(cause)
         if isinstance(cause, PylockValidationError):
-            if cause.context:
-                self.context = (
-                    f"{context}.{cause.context}" if context else cause.context
-                )
-            else:
-                self.context = context
             self.message = cause.message
-        else:
-            self.context = context
-            self.message = str(cause)
+            if cause.context:
+                context = f"{context}.{cause.context}" if context else cause.context
+        self.context = context
 
     def __str__(self) -> str:
         if self.context:
@@ -320,26 +91,95 @@ class PylockValidationError(Exception):
         return self.message
 
 
-class _PylockRequiredKeyError(PylockValidationError):
-    def __init__(self, key: str) -> None:
-        super().__init__("Missing required value", context=key)
-
-
 class PylockUnsupportedVersionError(PylockValidationError):
-    """Raised when encountering an unsupported `lock_version`."""
+    pass
 
 
 class PylockSelectError(Exception):
-    """Base exception for errors raised by :meth:`Pylock.select`.
+    pass
 
-    .. versionadded:: 26.1
-    """
+
+def _unexpected_type(value: object, expected: str, context: str) -> PylockValidationError:
+    return PylockValidationError(
+        f"Unexpected type {type(value).__name__} (expected {expected})",
+        context=context,
+    )
+
+
+def _get(
+    d: Mapping[str, Any],
+    expected_type: type,
+    key: str,
+    convert: Callable[[Any], Any] | None = None,
+    *,
+    required: bool = False,
+) -> Any:
+    value = d.get(key)
+    if value is not None:
+        if not isinstance(value, expected_type) or (
+            expected_type is int and isinstance(value, bool)
+        ):
+            raise _unexpected_type(value, expected_type.__name__, key)
+        if convert is not None:
+            try:
+                value = convert(value)
+            except Exception as e:
+                raise PylockValidationError(e, context=key) from e
+    if value is None and required:
+        raise PylockValidationError("Missing required value", context=key)
+    return value
+
+
+def _get_sequence(
+    d: Mapping[str, Any],
+    item_type: type,
+    key: str,
+    convert: Callable[[Any], Any] | None = None,
+    *,
+    required: bool = False,
+) -> Any:
+    """``item_type`` and ``convert`` apply to each item."""
+    value = _get(d, Sequence, key, required=required)
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes)):
+        raise _unexpected_type(value, "Sequence", key)
+    for i, item in enumerate(value):
+        if not isinstance(item, item_type):
+            raise _unexpected_type(item, item_type.__name__, f"{key}[{i}]")
+    if convert is None:
+        return value
+    result: list[Any] = []
+    try:
+        for item in value:
+            result.append(convert(item))
+    except Exception as e:
+        raise PylockValidationError(e, context=f"{key}[{len(result)}]") from e
+    return result
+
+
+def _validate_normalized_name(name: str) -> NormalizedName:
+    if not is_normalized_name(name):
+        raise PylockValidationError(f"Name {name!r} is not normalized")
+    return NormalizedName(name)
+
+
+def _validate_path_url(source: Any) -> Any:
+    if not source.path and not source.url:
+        raise PylockValidationError("path or url must be provided")
+    return source
+
+
+def _validate_hashes(hashes: Mapping[str, Any]) -> Mapping[str, Any]:
+    if not hashes:
+        raise PylockValidationError("At least one hash must be provided")
+    if not all(isinstance(value, str) for value in hashes.values()):
+        raise PylockValidationError("Hash values must be strings")
+    return hashes
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class PackageVcs:
-    """A package installed from a version control system."""
-
     type: str
     url: str | None = None
     path: str | None = None
@@ -349,22 +189,20 @@ class PackageVcs:
 
     @classmethod
     def _from_dict(cls, d: Mapping[str, Any]) -> Self:
-        package_vcs = cls(
-            type=_get_required(d, str, "type"),
-            url=_get(d, str, "url"),
-            path=_get(d, str, "path"),
-            requested_revision=_get(d, str, "requested-revision"),
-            commit_id=_get_required(d, str, "commit-id"),
-            subdirectory=_get(d, str, "subdirectory"),
+        return _validate_path_url(
+            cls(
+                type=_get(d, str, "type", required=True),
+                url=_get(d, str, "url"),
+                path=_get(d, str, "path"),
+                requested_revision=_get(d, str, "requested-revision"),
+                commit_id=_get(d, str, "commit-id", required=True),
+                subdirectory=_get(d, str, "subdirectory"),
+            )
         )
-        _validate_path_url(package_vcs.path, package_vcs.url)
-        return package_vcs
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class PackageDirectory:
-    """A package installed from a local directory."""
-
     path: str
     editable: bool | None = None
     subdirectory: str | None = None
@@ -372,7 +210,7 @@ class PackageDirectory:
     @classmethod
     def _from_dict(cls, d: Mapping[str, Any]) -> Self:
         return cls(
-            path=_get_required(d, str, "path"),
+            path=_get(d, str, "path", required=True),
             editable=_get(d, bool, "editable"),
             subdirectory=_get(d, str, "subdirectory"),
         )
@@ -380,8 +218,6 @@ class PackageDirectory:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class PackageArchive:
-    """A package installed from an archive."""
-
     url: str | None = None
     path: str | None = None
     size: int | None = None
@@ -391,21 +227,21 @@ class PackageArchive:
 
     @classmethod
     def _from_dict(cls, d: Mapping[str, Any]) -> Self:
-        package_archive = cls(
-            url=_get(d, str, "url"),
-            path=_get(d, str, "path"),
-            size=_get(d, int, "size"),
-            upload_time=_get(d, datetime, "upload-time"),
-            hashes=_get_required_as(d, Mapping, _validate_hashes, "hashes"),  # type: ignore[type-abstract]
-            subdirectory=_get(d, str, "subdirectory"),
+        return _validate_path_url(
+            cls(
+                url=_get(d, str, "url"),
+                path=_get(d, str, "path"),
+                size=_get(d, int, "size"),
+                upload_time=_get(d, datetime, "upload-time"),
+                hashes=_get(d, Mapping, "hashes", _validate_hashes, required=True),
+                subdirectory=_get(d, str, "subdirectory"),
+            )
         )
-        _validate_path_url(package_archive.path, package_archive.url)
-        return package_archive
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class PackageSdist:
-    """A source distribution for a package."""
+class _PackageFile:
+    _kind: ClassVar[str]
 
     name: str | None = None
     upload_time: datetime | None = None
@@ -416,70 +252,41 @@ class PackageSdist:
 
     @classmethod
     def _from_dict(cls, d: Mapping[str, Any]) -> Self:
-        package_sdist = cls(
-            name=_get(d, str, "name"),
-            upload_time=_get(d, datetime, "upload-time"),
-            url=_get(d, str, "url"),
-            path=_get(d, str, "path"),
-            size=_get(d, int, "size"),
-            hashes=_get_required_as(d, Mapping, _validate_hashes, "hashes"),  # type: ignore[type-abstract]
+        return _validate_path_url(
+            cls(
+                name=_get(d, str, "name"),
+                upload_time=_get(d, datetime, "upload-time"),
+                url=_get(d, str, "url"),
+                path=_get(d, str, "path"),
+                size=_get(d, int, "size"),
+                hashes=_get(d, Mapping, "hashes", _validate_hashes, required=True),
+            )
         )
-        _validate_path_url(package_sdist.path, package_sdist.url)
-        return package_sdist
 
     @property
     def filename(self) -> str:
-        """Get the filename of the sdist.
-
-        .. versionadded:: 26.1
-        """
-        filename = self.name or _path_name(self.path) or _url_name(self.url)
+        filename = self.name
+        if not filename and self.path:
+            filename = self.path.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+        if not filename and self.url:
+            filename = unquote(urlparse(self.url).path.rsplit("/", 1)[-1])
         if not filename:
-            raise PylockValidationError("Cannot determine sdist filename")
+            raise PylockValidationError(f"Cannot determine {self._kind} filename")
         return filename
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class PackageWheel:
-    """A wheel distribution for a package."""
+class PackageSdist(_PackageFile):
+    _kind = "sdist"
 
-    name: str | None = None
-    upload_time: datetime | None = None
-    url: str | None = None
-    path: str | None = None
-    size: int | None = None
-    hashes: Mapping[str, str]
 
-    @classmethod
-    def _from_dict(cls, d: Mapping[str, Any]) -> Self:
-        package_wheel = cls(
-            name=_get(d, str, "name"),
-            upload_time=_get(d, datetime, "upload-time"),
-            url=_get(d, str, "url"),
-            path=_get(d, str, "path"),
-            size=_get(d, int, "size"),
-            hashes=_get_required_as(d, Mapping, _validate_hashes, "hashes"),  # type: ignore[type-abstract]
-        )
-        _validate_path_url(package_wheel.path, package_wheel.url)
-        return package_wheel
-
-    @property
-    def filename(self) -> str:
-        """Get the filename of the wheel."""
-        filename = self.name or _path_name(self.path) or _url_name(self.url)
-        if not filename:
-            raise PylockValidationError("Cannot determine wheel filename")
-        return filename
+@dataclass(frozen=True, kw_only=True, slots=True)
+class PackageWheel(_PackageFile):
+    _kind = "wheel"
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Package:
-    """A package entry in a pylock file.
-
-    A package has either distribution files or one direct source (VCS,
-    directory, or archive).
-    """
-
     name: NormalizedName
     version: Version | None = None
     marker: Marker | None = None
@@ -497,83 +304,67 @@ class Package:
     @classmethod
     def _from_dict(cls, d: Mapping[str, Any]) -> Self:
         package = cls(
-            name=_get_required_as(d, str, _validate_normalized_name, "name"),
-            version=_get_as(d, str, Version, "version"),
-            requires_python=_get_as(d, str, SpecifierSet, "requires-python"),
-            dependencies=_get_sequence(d, Mapping, "dependencies"),  # type: ignore[type-abstract]
-            marker=_get_as(d, str, Marker, "marker"),
-            vcs=_get_object(d, PackageVcs, "vcs"),
-            directory=_get_object(d, PackageDirectory, "directory"),
-            archive=_get_object(d, PackageArchive, "archive"),
+            name=_get(d, str, "name", _validate_normalized_name, required=True),
+            version=_get(d, str, "version", Version),
+            requires_python=_get(d, str, "requires-python", SpecifierSet),
+            dependencies=_get_sequence(d, Mapping, "dependencies"),
+            marker=_get(d, str, "marker", Marker),
+            vcs=_get(d, Mapping, "vcs", PackageVcs._from_dict),
+            directory=_get(d, Mapping, "directory", PackageDirectory._from_dict),
+            archive=_get(d, Mapping, "archive", PackageArchive._from_dict),
             index=_get(d, str, "index"),
-            sdist=_get_object(d, PackageSdist, "sdist"),
-            wheels=_get_sequence_of_objects(d, PackageWheel, "wheels"),
-            attestation_identities=_get_sequence(d, Mapping, "attestation-identities"),  # type: ignore[type-abstract]
-            tool=_get(d, Mapping, "tool"),  # type: ignore[type-abstract]
+            sdist=_get(d, Mapping, "sdist", PackageSdist._from_dict),
+            wheels=_get_sequence(d, Mapping, "wheels", PackageWheel._from_dict),
+            attestation_identities=_get_sequence(d, Mapping, "attestation-identities"),
+            tool=_get(d, Mapping, "tool"),
         )
-        distributions = bool(package.sdist) + len(package.wheels or [])
-        direct_urls = (
-            bool(package.vcs) + bool(package.directory) + bool(package.archive)
-        )
-        if distributions > 0 and direct_urls > 0:
-            raise PylockValidationError(
-                "None of vcs, directory, archive must be set if sdist or wheels are set"
-            )
-        if distributions == 0 and direct_urls != 1:
+        direct = bool(package.vcs) + bool(package.directory) + bool(package.archive)
+        if not package.is_direct:
+            if direct:
+                raise PylockValidationError(
+                    "None of vcs, directory, archive must be set "
+                    "if sdist or wheels are set"
+                )
+        elif direct != 1:
             raise PylockValidationError(
                 "Exactly one of vcs, directory, archive must be set "
                 "if sdist and wheels are not set"
             )
         for i, wheel in enumerate(package.wheels or []):
-            try:
-                (name, version, _, _) = parse_wheel_filename(wheel.filename)
-            except Exception as e:
-                raise PylockValidationError(
-                    f"Invalid wheel filename {wheel.filename!r}",
-                    context=f"wheels[{i}]",
-                ) from e
-            if name != package.name:
-                raise PylockValidationError(
-                    f"Name in {wheel.filename!r} is not consistent with "
-                    f"package name {package.name!r}",
-                    context=f"wheels[{i}]",
-                )
-            if package.version and version != package.version:
-                raise PylockValidationError(
-                    f"Version in {wheel.filename!r} is not consistent with "
-                    f"package version {str(package.version)!r}",
-                    context=f"wheels[{i}]",
-                )
+            package._check_file(wheel, parse_wheel_filename, f"wheels[{i}]")
         if package.sdist:
+            package._check_file(package.sdist, parse_sdist_filename, "sdist")
+        for i, identity in enumerate(package.attestation_identities or []):
             try:
-                name, version = parse_sdist_filename(package.sdist.filename)
+                _get(identity, str, "kind", required=True)
             except Exception as e:
                 raise PylockValidationError(
-                    f"Invalid sdist filename {package.sdist.filename!r}",
-                    context="sdist",
+                    e, context=f"attestation-identities[{i}]"
                 ) from e
-            if name != package.name:
-                raise PylockValidationError(
-                    f"Name in {package.sdist.filename!r} is not consistent with "
-                    f"package name {package.name!r}",
-                    context="sdist",
-                )
-            if package.version and version != package.version:
-                raise PylockValidationError(
-                    f"Version in {package.sdist.filename!r} is not consistent with "
-                    f"package version {str(package.version)!r}",
-                    context="sdist",
-                )
+        return package
+
+    def _check_file(
+        self, file: _PackageFile, parse: Callable[[str], tuple[Any, ...]], context: str
+    ) -> None:
+        filename = file.filename
         try:
-            for i, attestation_identity in enumerate(  # noqa: B007
-                package.attestation_identities or []
-            ):
-                _get_required(attestation_identity, str, "kind")
+            name, version = parse(filename)[:2]
         except Exception as e:
             raise PylockValidationError(
-                e, context=f"attestation-identities[{i}]"
+                f"Invalid {file._kind} filename {filename!r}", context=context
             ) from e
-        return package
+        if name != self.name:
+            raise PylockValidationError(
+                f"Name in {filename!r} is not consistent with "
+                f"package name {self.name!r}",
+                context=context,
+            )
+        if self.version and version != self.version:
+            raise PylockValidationError(
+                f"Version in {filename!r} is not consistent with "
+                f"package version {str(self.version)!r}",
+                context=context,
+            )
 
     @property
     def is_direct(self) -> bool:
@@ -582,8 +373,6 @@ class Package:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Pylock:
-    """Represent a validated pylock file."""
-
     lock_version: Version
     environments: Sequence[Marker] | None = None
     requires_python: SpecifierSet | None = None
@@ -597,15 +386,17 @@ class Pylock:
     @classmethod
     def _from_dict(cls, d: Mapping[str, Any]) -> Self:
         pylock = cls(
-            lock_version=_get_required_as(d, str, Version, "lock-version"),
-            environments=_get_sequence_as(d, str, Marker, "environments"),
-            extras=_get_sequence_as(d, str, _validate_normalized_name, "extras"),
+            lock_version=_get(d, str, "lock-version", Version, required=True),
+            environments=_get_sequence(d, str, "environments", Marker),
+            extras=_get_sequence(d, str, "extras", _validate_normalized_name),
             dependency_groups=_get_sequence(d, str, "dependency-groups"),
             default_groups=_get_sequence(d, str, "default-groups"),
-            created_by=_get_required(d, str, "created-by"),
-            requires_python=_get_as(d, str, SpecifierSet, "requires-python"),
-            packages=_get_required_sequence_of_objects(d, Package, "packages"),
-            tool=_get(d, Mapping, "tool"),  # type: ignore[type-abstract]
+            created_by=_get(d, str, "created-by", required=True),
+            requires_python=_get(d, str, "requires-python", SpecifierSet),
+            packages=_get_sequence(
+                d, Mapping, "packages", Package._from_dict, required=True
+            ),
+            tool=_get(d, Mapping, "tool"),
         )
         if not Version("1") <= pylock.lock_version < Version("2"):
             raise PylockUnsupportedVersionError(
@@ -619,21 +410,23 @@ class Pylock:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any], /) -> Self:
-        """Create and validate a Pylock instance from a TOML dictionary.
-
-        Raises :class:`PylockValidationError` if the input data is not
-        spec-compliant.
-        """
         return cls._from_dict(d)
 
     def to_dict(self) -> Mapping[str, Any]:
-        """Convert the Pylock instance to a TOML dictionary."""
-        return dataclasses.asdict(self, dict_factory=_toml_dict_factory)
+        def toml_table(items: list[tuple[str, Any]]) -> dict[str, Any]:
+            table = {}
+            for key, value in items:
+                if isinstance(value, (Version, Marker, SpecifierSet)):
+                    value = str(value)
+                elif key == "environments" and isinstance(value, Sequence):
+                    value = [str(v) for v in value]
+                if value is not None:
+                    table[key.replace("_", "-")] = value
+            return table
+
+        return dataclasses.asdict(self, dict_factory=toml_table)
 
     def validate(self) -> None:
-        """Validate the Pylock instance against the specification.
-
-        Raises :class:`PylockValidationError` otherwise."""
         self.from_dict(self.to_dict())
 
     def select(
@@ -654,113 +447,56 @@ class Pylock:
             | PackageSdist,
         ]
     ]:
-        """Select what to install from the lock file.
+        """``environment`` and ``tags`` default to the running interpreter's and
+        ``dependency_groups`` to the lock file's default groups. Only for a
+        valid lock file."""
+        selected_extras = {canonicalize_name(extra) for extra in extras or ()}
+        unknown = selected_extras - set(self.extras or ())
+        if unknown:
+            raise PylockSelectError(f"Undeclared extras: {', '.join(sorted(unknown))}")
 
-        The *environment* and *tags* parameters represent the environment being
-        selected for. If unspecified, ``packaging.markers.default_environment()`` and
-        ``packaging.tags.sys_tags()`` are used.
-
-        The *extras* parameter represents the extras to install.
-
-        The *dependency_groups* parameter represents the groups to install. If
-        unspecified, the default groups are used.
-
-        The *prefer_sdist_predicate* parameter is called for packages with a source
-        distribution. If it returns ``True``, the source distribution is selected
-        before attempting wheel compatibility. If no source distribution is
-        available, wheel selection proceeds as usual without calling the predicate.
-
-        This method must be used on valid Pylock instances (i.e. one obtained
-        from :meth:`Pylock.from_dict` or if constructed manually, after calling
-        :meth:`Pylock.validate`).
-
-        .. versionadded:: 26.1
-
-        .. versionchanged:: 26.3
-            Added the *prefer_sdist_predicate* parameter.
-
-        .. versionchanged:: 26.4
-            Raise :class:`PylockSelectError` if passed extras or dependency groups
-            that are not declared in the corresponding pylock fields.
-        """
-        canonical_extras = {canonicalize_name(extra) for extra in extras or ()}
-        unknown_extras = canonical_extras - set(self.extras or ())
-        if unknown_extras:
+        default_groups = self.default_groups or []
+        selected_groups = {canonicalize_name(g) for g in dependency_groups or ()}
+        unknown = selected_groups - {
+            canonicalize_name(g) for g in [*(self.dependency_groups or ()), *default_groups]
+        }
+        if unknown:
             raise PylockSelectError(
-                f"Undeclared extras: {', '.join(sorted(unknown_extras))}"
+                f"Undeclared dependency groups: {', '.join(sorted(unknown))}"
             )
 
-        canonical_dependency_groups = {
-            canonicalize_name(dependency_group)
-            for dependency_group in dependency_groups or ()
-        }
-        unknown_dependency_groups = canonical_dependency_groups - {
-            canonicalize_name(dependency_group)
-            for dependency_group in [
-                *(self.dependency_groups or ()),
-                *(self.default_groups or ()),
-            ]
-        }
-        if unknown_dependency_groups:
-            raise PylockSelectError(
-                f"Undeclared dependency groups: "
-                f"{', '.join(sorted(unknown_dependency_groups))}"
-            )
-
-        compatible_tags_selector = create_compatible_tags_selector(
+        select_wheels = create_compatible_tags_selector(
             tags if tags is not None else sys_tags()
         )
-
-        # #. Gather the extras and dependency groups to install and set ``extras`` and
-        #    ``dependency_groups`` for marker evaluation, respectively.
-        #
-        #    #. ``extras`` SHOULD be set to the empty set by default.
-        #    #. ``dependency_groups`` SHOULD be the set created from
-        #       :ref:`pylock-default-groups` by default.
-        overrides = cast(
-            "dict[str, str | frozenset[str]]",
-            dict(
-                environment or {},
-                extras=frozenset(canonical_extras),
-                dependency_groups=frozenset(
-                    (self.default_groups or [])
-                    if dependency_groups is None  # to allow selecting no group
-                    else canonical_dependency_groups
-                ),
+        overrides: dict[str, Any] = dict(
+            environment or {},
+            extras=frozenset(selected_extras),
+            # an empty collection selects no group at all
+            dependency_groups=frozenset(
+                default_groups if dependency_groups is None else selected_groups
             ),
         )
-        env_python_full_version = _pep440_python_full_version(
-            environment["python_full_version"]
-            if environment
-            else default_environment()["python_full_version"]
+        python_full_version = _pep440_python_full_version(
+            (environment or default_environment())["python_full_version"]
+        )
+        unsatisfied = (
+            f"python_full_version {python_full_version!r} in provided environment "
+            "does not satisfy the Python version requirement"
         )
 
-        # #. Check if the metadata version specified by :ref:`pylock-lock-version` is
-        #    supported; an error or warning MUST be raised as appropriate.
-        # Covered by lock.validate() which is a precondition for this method.
-
-        # #. If :ref:`pylock-requires-python` is specified, check that the environment
-        #    being installed for meets the requirement; an error MUST be raised if it is
-        #    not met.
         if self.requires_python and not self.requires_python.contains(
-            env_python_full_version,
+            python_full_version
         ):
-            raise PylockSelectError(
-                f"python_full_version {env_python_full_version!r} "
-                f"in provided environment does not satisfy the Python version "
-                f"requirement {str(self.requires_python)!r}"
-            )
+            raise PylockSelectError(f"{unsatisfied} {str(self.requires_python)!r}")
 
-        # #. If :ref:`pylock-environments` is specified, check that at least one of the
-        #    environment marker expressions is satisfied; an error MUST be raised if no
-        #    expression is satisfied.
         if self.environments is not None:
-            requirement_env: dict[str, str | AbstractSet[str]] | None = None
+            # prepared only once a marker needs it: an empty list builds none
+            requirement_env = None
             for env_marker in self.environments:
-                if requirement_env is None:
-                    requirement_env = prepare_environment(
-                        cast("dict[str, str]", environment or {}), context="requirement"
-                    )
+                requirement_env = requirement_env or prepare_environment(
+                    environment or {},  # type: ignore[arg-type]
+                    context="requirement",
+                )
                 if env_marker.evaluate_prepared(requirement_env):
                     break
             else:
@@ -769,100 +505,60 @@ class Pylock:
                     "environments specified in the lock file"
                 )
 
-        # #. For each package listed in :ref:`pylock-packages`:
-        lock_file_env: dict[str, str | AbstractSet[str]] | None = None
-        selected_packages_by_name: dict[str, tuple[int, Package]] = {}
-        for package_index, package in enumerate(self.packages):
-            # #. If :ref:`pylock-packages-marker` is specified, check if it is
-            #    satisfied;if it isn't, skip to the next package.
+        lock_file_env = None
+        selected: dict[str, tuple[int, Package]] = {}
+        for index, package in enumerate(self.packages):
             if package.marker:
-                if lock_file_env is None:
-                    lock_file_env = prepare_environment(overrides, context="lock_file")
+                lock_file_env = lock_file_env or prepare_environment(
+                    overrides, context="lock_file"
+                )
                 if not package.marker.evaluate_prepared(lock_file_env):
                     continue
-
-            # #. If :ref:`pylock-packages-requires-python` is specified, check if it is
-            #    satisfied; an error MUST be raised if it isn't.
             if package.requires_python and not package.requires_python.contains(
-                env_python_full_version,
+                python_full_version
             ):
                 raise PylockSelectError(
-                    f"python_full_version {env_python_full_version!r} "
-                    f"in provided environment does not satisfy the Python version "
-                    f"requirement {str(package.requires_python)!r} for package "
-                    f"{package.name!r} at packages[{package_index}]"
+                    f"{unsatisfied} {str(package.requires_python)!r} for package "
+                    f"{package.name!r} at packages[{index}]"
                 )
-
-            # #. Check that no other conflicting instance of the package has been slated
-            #    to be installed; an error about the ambiguity MUST be raised otherwise.
-            if package.name in selected_packages_by_name:
+            if package.name in selected:
                 raise PylockSelectError(
                     f"Multiple packages with the name {package.name!r} are "
-                    f"selected at packages[{package_index}] and "
-                    f"packages[{selected_packages_by_name[package.name][0]}]"
+                    f"selected at packages[{index}] and "
+                    f"packages[{selected[package.name][0]}]"
                 )
+            selected[package.name] = (index, package)
 
-            # #. Check that the source of the package is specified appropriately (i.e.
-            #    there are no conflicting sources in the package entry);
-            #    an error MUST be raised if any issues are found.
-            # Covered by lock.validate() which is a precondition for this method.
-
-            # #. Add the package to the set of packages to install.
-            selected_packages_by_name[package.name] = (package_index, package)
-
-        # #. For each package to be installed:
-        for package_index, package in selected_packages_by_name.values():
-            # - If :ref:`pylock-packages-vcs` is set:
-            if package.vcs is not None:
-                yield package, package.vcs
-
-            # - Else if :ref:`pylock-packages-directory` is set:
-            elif package.directory is not None:
-                yield package, package.directory
-
-            # - Else if :ref:`pylock-packages-archive` is set:
-            elif package.archive is not None:
-                yield package, package.archive
-
-            # - Else if source preference selects an available
-            #   :ref:`pylock-packages-sdist`:
-            elif (
-                package.sdist is not None
+        for index, package in selected.values():
+            direct = package.vcs or package.directory or package.archive
+            if direct is not None:
+                yield package, direct
+                continue
+            sdist = package.sdist
+            prefer_sdist = (
+                sdist is not None
                 and prefer_sdist_predicate is not None
                 and prefer_sdist_predicate(package.name)
-            ):
-                yield package, package.sdist
-
-            # - Else if there are entries for :ref:`pylock-packages-wheels`:
-            elif package.wheels:
-                # #. Look for the appropriate wheel file based on
-                #    :ref:`pylock-packages-wheels-name`; if one is not found then move
-                #    on to :ref:`pylock-packages-sdist` or an error MUST be raised about
-                #    a lack of source for the project.
-                best_wheel = next(
-                    compatible_tags_selector(
-                        (wheel, parse_wheel_filename(wheel.filename)[-1])
-                        for wheel in package.wheels
+            )
+            wheel = None
+            if package.wheels and not prefer_sdist:
+                wheel = next(
+                    select_wheels(
+                        (candidate, parse_wheel_filename(candidate.filename)[-1])
+                        for candidate in package.wheels
                     ),
                     None,
                 )
-                if best_wheel:
-                    yield package, best_wheel
-                elif package.sdist is not None:
-                    yield package, package.sdist
-                else:
+                if not wheel and sdist is None:
                     raise PylockSelectError(
                         f"No wheel found matching the provided tags "
                         f"for package {package.name!r} "
-                        f"at packages[{package_index}], "
+                        f"at packages[{index}], "
                         f"and no sdist available as a fallback"
                     )
-
-            # - Else if no :ref:`pylock-packages-wheels` file is found or
-            #   :ref:`pylock-packages-sdist` is solely set:
-            elif package.sdist is not None:
-                yield package, package.sdist
-
+            if wheel:
+                yield package, wheel
+            elif sdist is not None:
+                yield package, sdist
             else:
-                # Covered by lock.validate() which is a precondition for this method.
                 raise NotImplementedError  # pragma: no cover

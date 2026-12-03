@@ -7,7 +7,7 @@ from packaging.version import Version
 
 from . import add_attributes
 
-DIR = Path(__file__).parent.resolve()
+SAMPLE = Path(__file__).parent.resolve() / "specs_sample.txt"
 
 
 class TimeSpecSuite:
@@ -18,11 +18,9 @@ class TimeSpecSuite:
     COMPATIBLE_SPEC = "~=3.10"
 
     def setup(self, prereleases: bool | None = None) -> None:
-        """Build shared benchmark inputs."""
-        with (DIR / "specs_sample.txt").open() as f:
-            self.spec_strs = [s.strip() for s in f.readlines()]
+        with SAMPLE.open() as f:
+            self.spec_strs = [s.strip() for s in f]
 
-        # Build and warm versions
         self.single_version = Version("3.12")
         self.simple_versions = [Version(str(i / 10)) for i in range(1, 11)]
         self.complex_versions = [
@@ -30,20 +28,16 @@ class TimeSpecSuite:
             for minor in range(8, 15)
             for patch in range(15)
         ]
-        self.single_version._key  # noqa: B018
-        for v in self.simple_versions:
-            v._key  # noqa: B018
-        for v in self.complex_versions:
-            v._key  # noqa: B018
+        # The versions and the warm specifiers have their caches filled here.
+        for v in (self.single_version, *self.simple_versions, *self.complex_versions):
+            hash(v)
 
-        # Build cold specifiers
         self._cold_specs = [
             SpecifierSet(s, prereleases=prereleases) for s in self.spec_strs
         ]
         self._cold_simple = SpecifierSet(self.SIMPLE_SPEC)
         self._cold_complex = SpecifierSet(self.COMPLEX_SPEC, prereleases=prereleases)
 
-        # Build warm specifiers
         self._warm_specs = [SpecifierSet(s) for s in self.spec_strs]
         self._warm_simple = SpecifierSet(self.SIMPLE_SPEC)
         self._warm_complex = SpecifierSet(self.COMPLEX_SPEC)
@@ -55,13 +49,12 @@ class TimeSpecSuite:
         list(self._warm_compatible.filter(self.complex_versions))
 
         self._warm_spec_groups = [s._specs for s in self._warm_specs]
-        self._warm_specifiers = [sp for group in self._warm_spec_groups for sp in group]
-        others = [Specifier(str(sp)) for sp in self._warm_specifiers]
-        for sp in (*self._warm_specifiers, *others):
-            hash(sp)
-        self._warm_specifier_pairs = list(
-            zip(self._warm_specifiers, others, strict=True)
-        )
+        self._warm_specifier_pairs = [
+            (sp, Specifier(str(sp))) for group in self._warm_spec_groups for sp in group
+        ]
+        self._warm_specifiers = [sp for sp, _ in self._warm_specifier_pairs]
+        for pair in self._warm_specifier_pairs:
+            hash(pair)
         self._dedup_set = SpecifierSet()
 
     @add_attributes(pretty_name="SpecifierSet constructor")
@@ -116,8 +109,6 @@ class TimeSpecSuite:
     def time_filter_complex_warm(self) -> None:
         list(self._warm_complex.filter(self.complex_versions))
 
-    # Only warm filter for compatible (~=): cold and contains paths are already
-    # well covered by the simple/complex specifier benchmarks above.
     @add_attributes(pretty_name="SpecifierSet filter (compatible, warm)")
     def time_filter_compatible_warm(self) -> None:
         list(self._warm_compatible.filter(self.complex_versions))
@@ -136,6 +127,7 @@ class TimeSpecSuite:
     def time_sort_and_dedup_warm(self) -> None:
         dedup_set = self._dedup_set
         for group in self._warm_spec_groups:
+            # Reset the set so that each group is sorted again.
             dedup_set._specs = group
             dedup_set._canonicalized = len(group) <= 1
             dedup_set._canonical_specs()

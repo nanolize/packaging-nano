@@ -4,43 +4,25 @@
 
 import os
 
-# -- Project information loading ----------------------------------------------
-
 ABOUT = {}
 _BASE_DIR = os.path.join(os.path.dirname(__file__), os.pardir)
 with open(os.path.join(_BASE_DIR, "src", "packaging", "__init__.py")) as f:
     exec(f.read(), ABOUT)
 
-# -- General configuration ----------------------------------------------------
-# https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
-
-# Add any Sphinx extension module names here, as strings. They can be
-# extensions  coming with Sphinx (named 'sphinx.ext.*') or your custom ones.
 extensions = [
     "sphinx.ext.autodoc",
     "sphinx.ext.doctest",
     "sphinx.ext.extlinks",
     "sphinx.ext.intersphinx",
 ]
-
-# Add any paths that contain templates here, relative to this directory.
 templates_path = ["_templates"]
 
-# General information about the project.
 project = "Packaging"
-version = ABOUT["__version__"]
-release = ABOUT["__version__"]
+version = release = ABOUT["__version__"]
 copyright = ABOUT["__copyright__"]
-
-# -- Options for HTML output --------------------------------------------------
-# https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
-
-# The theme to use for HTML and HTML Help pages.  See the documentation for
-# a list of builtin themes.
 
 html_theme = "furo"
 html_title = project
-
 html_theme_options = {
     "source_repository": "https://github.com/pypa/packaging",
     "source_branch": "main",
@@ -72,55 +54,26 @@ html_theme_options = {
 html_copy_source = False
 html_show_sourcelink = False
 
-# -- Options for autodoc ----------------------------------------------------
-# https://www.sphinx-doc.org/en/master/usage/extensions/autodoc.html#configuration
-
 autodoc_member_order = "bysource"
 autodoc_preserve_defaults = True
-autodoc_default_options = {
-    "exclude-members": "__weakref__",
-}
-
-# Allow the signature to be overridden
+autodoc_default_options = {"exclude-members": "__weakref__"}
 autodoc_docstring_signature = True
-
-# Automatically extract typehints when specified and place them in
-# descriptions of the relevant function/method.
 autodoc_typehints = "description"
-
-# Don't show class signature with the class' name.
 autodoc_class_signature = "separated"
-
-# Rewrite bare ``Path`` in rendered annotations to the stdlib target so
-# intersphinx resolves it (annotations are strings under
-# ``from __future__ import annotations``).
-autodoc_type_aliases = {
-    "Path": "pathlib.Path",
-}
-
-# -- Options for extlinks -----------------------------------------------------
-# https://www.sphinx-doc.org/en/master/usage/extensions/extlinks.html#configuration
+# Annotations are strings here, so a bare ``Path`` needs its stdlib target for intersphinx.
+autodoc_type_aliases = {"Path": "pathlib.Path"}
 
 extlinks = {
     "issue": ("https://github.com/pypa/packaging/issues/%s", "#%s"),
     "pull": ("https://github.com/pypa/packaging/pull/%s", "PR #%s"),
 }
 
-# -- Options for intersphinx ----------------------------------------------------------
-# https://www.sphinx-doc.org/en/master/usage/extensions/intersphinx.html#configuration
-
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3/", None),
     "pypug": ("https://packaging.python.org/", None),
 }
 
-# -- Options for nitpicky mode ------------------------------------------------
-# https://www.sphinx-doc.org/en/master/usage/configuration.html#confval-nitpick_ignore
-
-# Built with ``-n`` so unresolved cross-references fail the build. These
-# targets have no documentation page on purpose, so they are allowed to
-# stay unresolved: private internal types, and TypeVars / type aliases the
-# Python domain cannot resolve as classes.
+# The docs build with ``-n``; these targets have no page on purpose.
 nitpick_ignore = [
     ("py:class", "packaging.version._BaseVersion"),
     ("py:class", "_Validator"),

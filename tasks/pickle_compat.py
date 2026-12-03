@@ -36,7 +36,8 @@ from packaging.specifiers import Specifier, SpecifierSet
 from packaging.tags import Tag
 from packaging.version import Version
 
-_OBJECTS = {
+# Every list holds objects of one type, which verify requires of the loaded ones.
+_OBJECTS: dict[str, list[Any]] = {
     "version": [
         Version("1.2.3"),
         Version("1!2.3.4a5.post6.dev7+zzz"),
@@ -71,90 +72,56 @@ _OBJECTS = {
     ],
 }
 
-_TYPE_CHECKS: dict[str, type[object]] = {
-    "version": Version,
-    "marker": Marker,
-    "specifier": Specifier,
-    "specifierset": SpecifierSet,
-    "tag": Tag,
-}
-
 
 def write(version: str, output_dir: pathlib.Path) -> pathlib.Path:
-    """Pickle a representative set of objects and write them to disk."""
     installed = importlib.metadata.version("packaging")
     if version != installed:
         raise SystemExit(
             f"Requested packaging=={version} but the installed version is {installed}"
         )
-
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / f"packaging_{version}_pickles.pkl"
-
     with open(path, "wb") as f:
         pickle.dump({"generated_with": version, "objects": _OBJECTS}, f)
-
     return path
 
 
-def verify(path: pathlib.Path, expected_version: str | None = None) -> int:
-    """Load a pickle file and verify its contents.
+def _mismatch(data: dict[str, Any], expected_version: str | None) -> str | None:
+    generated_with = data["generated_with"]
+    if expected_version is not None and generated_with != expected_version:
+        return (
+            f"generated_with ({generated_with}) != expected version "
+            f"({expected_version})"
+        )
+    for kind, expected_list in _OBJECTS.items():
+        loaded_list = data["objects"][kind]
+        if len(loaded_list) != len(expected_list):
+            return (
+                f"{kind} list length mismatch "
+                f"({len(loaded_list)} vs {len(expected_list)})"
+            )
+        for i, (loaded, expected) in enumerate(zip(loaded_list, expected_list)):
+            if type(loaded) is not type(expected):
+                return (
+                    f"{kind}[{i}] is {type(loaded).__name__}, "
+                    f"expected {type(expected).__name__}"
+                )
+            if loaded != expected:
+                return f"{kind}[{i}] {loaded!r} != {expected!r}"
+            if pickle.loads(pickle.dumps(loaded)) != expected:  # noqa: S301
+                return f"{kind}[{i}] does not round-trip correctly"
+    return None
 
-    Returns 0 on success, 1 on failure.
-    """
+
+def verify(path: pathlib.Path, expected_version: str | None = None) -> int:
+    """Return 0 when the pickle file holds the expected objects, else 1."""
     with open(path, "rb") as f:
         data: dict[str, Any] = pickle.load(f)  # noqa: S301
-
-    generated_with = data["generated_with"]
-    objects: dict[str, list[Any]] = data["objects"]
-    print(f"Verifying pickles generated with packaging=={generated_with}")
-
-    if expected_version is not None and generated_with != expected_version:
-        print(
-            f"FAIL: generated_with ({generated_with}) != expected version "
-            f"({expected_version})",
-            file=sys.stderr,
-        )
+    print(f"Verifying pickles generated with packaging=={data['generated_with']}")
+    failure = _mismatch(data, expected_version)
+    if failure:
+        print(f"FAIL: {failure}", file=sys.stderr)
         return 1
-
-    for kind, expected_cls in _TYPE_CHECKS.items():
-        loaded_list = objects[kind]
-        expected_list = _OBJECTS[kind]
-
-        if len(loaded_list) != len(expected_list):  # type: ignore[arg-type]
-            print(
-                f"FAIL: {kind} list length mismatch "
-                f"({len(loaded_list)} vs {len(expected_list)})",  # type: ignore[arg-type]
-                file=sys.stderr,
-            )
-            return 1
-
-        for i, (loaded, expected) in enumerate(
-            zip(loaded_list, expected_list, strict=False)  # type: ignore[call-overload]
-        ):
-            if type(loaded) is not expected_cls:
-                print(
-                    f"FAIL: {kind}[{i}] is {type(loaded).__name__}, "
-                    f"expected {expected_cls.__name__}",
-                    file=sys.stderr,
-                )
-                return 1
-
-            if loaded != expected:
-                print(
-                    f"FAIL: {kind}[{i}] {loaded!r} != {expected!r}",
-                    file=sys.stderr,
-                )
-                return 1
-
-            reloaded = pickle.loads(pickle.dumps(loaded))  # noqa: S301
-            if reloaded != expected:
-                print(
-                    f"FAIL: {kind}[{i}] does not round-trip correctly",
-                    file=sys.stderr,
-                )
-                return 1
-
     print("All pickle verifications passed!")
     return 0
 
@@ -168,10 +135,7 @@ def main() -> int:
         "version", help="packaging version generating the pickles"
     )
     write_parser.add_argument(
-        "output_dir",
-        type=pathlib.Path,
-        default=pathlib.Path("."),
-        nargs="?",
+        "output_dir", type=pathlib.Path, default=pathlib.Path("."), nargs="?"
     )
 
     verify_parser = subparsers.add_parser("verify", help="Verify a pickle file")
@@ -183,16 +147,10 @@ def main() -> int:
     )
 
     args = parser.parse_args()
-
-    if args.command == "write":
-        path = write(args.version, args.output_dir)
-        print(f"Wrote {path}")
-        return 0
-
     if args.command == "verify":
         return verify(args.pickle_file, args.expected_version)
-
-    return 1
+    print(f"Wrote {write(args.version, args.output_dir)}")
+    return 0
 
 
 if __name__ == "__main__":

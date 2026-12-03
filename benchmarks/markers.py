@@ -2,38 +2,35 @@ from __future__ import annotations
 
 from pathlib import Path
 
-# ASV also runs this benchmark against commits without prepare_environment.
+# asv also runs this file on commits whose markers module has no prepare_environment.
 import packaging.markers
 from packaging.markers import Marker
 
 from . import add_attributes
 
-DIR = Path(__file__).parent.resolve()
+SAMPLE = Path(__file__).parent.resolve() / "dist_sample.txt"
 
 
 class TimeMarkerSuite:
     rounds = 4
 
     def setup(self) -> None:
-        with (DIR / "dist_sample.txt").open() as f:
-            self.marker_strs = [m.split(";")[1].strip() for m in f if ";" in m]
-
+        with SAMPLE.open() as f:
+            self.marker_strs = [
+                line.split(";")[1].strip() for line in f if ";" in line
+            ]
         self.cold_markers = [Marker(m) for m in self.marker_strs]
         self.markers = [Marker(m) for m in self.marker_strs]
-        # Measure repeated formatting and hashing after the first conversion.
         for marker in self.markers:
-            hash(marker)
+            hash(marker)  # fills the string cache that str and hash reuse
         self.env = {
             "python_version": "3.12",
             "sys_platform": "linux",
             "platform_machine": "x86_64",
             "extra": "",
         }
-        self.prepared_environment = (
-            packaging.markers.prepare_environment(self.env)
-            if hasattr(packaging.markers, "prepare_environment")
-            else self.env
-        )
+        prepare = getattr(packaging.markers, "prepare_environment", None)
+        self.prepared_environment = prepare(self.env) if prepare else None
 
     @add_attributes(pretty_name="Marker constructor")
     def time_constructor(self) -> None:
@@ -57,14 +54,13 @@ class TimeMarkerSuite:
 
     @add_attributes(pretty_name="Marker str (cold cache)", number=1)
     def time_first_str(self) -> None:
-        for marker in self.cold_markers:
-            str(marker)
+        for m in self.cold_markers:
+            str(m)
 
     @add_attributes(pretty_name="Marker batch evaluate")
     def time_evaluate_many(self) -> None:
-        if hasattr(packaging.markers, "prepare_environment"):
-            for m in self.markers:
-                m.evaluate_prepared(self.prepared_environment)
+        if self.prepared_environment is None:
+            self.time_evaluate()
         else:
             for m in self.markers:
-                m.evaluate(self.env)
+                m.evaluate_prepared(self.prepared_environment)

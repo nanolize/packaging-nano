@@ -40,9 +40,5 @@ class TimeResolverSuite:
     @add_attributes(pretty_name="Resolver-style loop")
     def time_resolver_loop(self) -> None:
         versions = [Version(v) for v in self.valid_versions]
-        specs = [SpecifierSet(s) for s in self.spec_strs]
-
-        for spec in specs:
-            candidates = [v for v in versions if v in spec]
-            if candidates:
-                max(candidates)
+        for spec in map(SpecifierSet, self.spec_strs):
+            max((v for v in versions if v in spec), default=None)

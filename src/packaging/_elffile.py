@@ -1,12 +1,4 @@
-"""
-ELF file parser.
-
-This provides a class ``ELFFile`` that parses an ELF executable in a similar
-interface to ``ZipFile``. Only the read interface is implemented.
-
-ELF header: https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.eheader.html
-"""
-
+# ELF layout: https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.eheader.html
 from __future__ import annotations
 
 __lazy_modules__ = {"struct", "typing"}
@@ -39,14 +31,17 @@ class EMachine(enum.IntEnum):
     AArch64 = 183
 
 
-class ELFFile:
-    """
-    Representation of an ELF executable.
-    """
+# class -> (file header after e_ident, program header, indexes of p_type, p_offset, p_filesz)
+_LAYOUTS = {
+    1: ("HHIIIIIHHH", "IIIIIIII", (0, 1, 4)),
+    2: ("HHIQQQIHHH", "IIQQQQQQ", (0, 2, 5)),
+}
+_PT_INTERP = 3
 
+
+class ELFFile:
     def __init__(self, f: IO[bytes]) -> None:
         self._f = f
-
         try:
             ident = self._read("16B")
         except struct.error as e:
@@ -54,38 +49,29 @@ class ELFFile:
         magic = bytes(ident[:4])
         if magic != b"\x7fELF":
             raise ELFInvalid(f"invalid magic: {magic!r}")
-
-        self.capacity = ident[4]  # Format for program header (bitness).
-        self.encoding = ident[5]  # Data structure encoding (endianness).
-
+        self.capacity, self.encoding = ident[4:6]
         try:
-            # e_fmt: Format for the ELF header.
-            # p_fmt: Format for a program header.
-            # p_idx: Indexes to find p_type, p_offset, and p_filesz.
-            e_fmt, self._p_fmt, self._p_idx = {
-                (1, 1): ("<HHIIIIIHHH", "<IIIIIIII", (0, 1, 4)),  # 32-bit LSB.
-                (1, 2): (">HHIIIIIHHH", ">IIIIIIII", (0, 1, 4)),  # 32-bit MSB.
-                (2, 1): ("<HHIQQQIHHH", "<IIQQQQQQ", (0, 2, 5)),  # 64-bit LSB.
-                (2, 2): (">HHIQQQIHHH", ">IIQQQQQQ", (0, 2, 5)),  # 64-bit MSB.
-            }[(self.capacity, self.encoding)]
+            e_fmt, p_fmt, self._p_idx = _LAYOUTS[self.capacity]
+            order = {1: "<", 2: ">"}[self.encoding]
         except KeyError as e:
             raise ELFInvalid(
-                f"unrecognized capacity ({self.capacity}) or encoding ({self.encoding})"
+                f"unrecognized capacity ({self.capacity}) or "
+                f"encoding ({self.encoding})"
             ) from e
-
+        self._p_fmt = order + p_fmt
         try:
             (
                 _,
-                self.machine,  # Architecture type.
+                self.machine,
                 _,
                 _,
-                self._e_phoff,  # Offset of program header.
+                self._e_phoff,
                 _,
-                self.flags,  # Processor-specific flags.
+                self.flags,
                 _,
-                self._e_phentsize,  # Size of a program header entry.
-                self._e_phnum,  # Number of program headers.
-            ) = self._read(e_fmt)
+                self._e_phentsize,
+                self._e_phnum,
+            ) = self._read(order + e_fmt)
         except struct.error as e:
             raise ELFInvalid("unable to parse machine and section information") from e
 
@@ -94,17 +80,15 @@ class ELFFile:
 
     @property
     def interpreter(self) -> str | None:
-        """
-        The path recorded in the ``PT_INTERP`` section header.
-        """
+        """Path in the PT_INTERP program header, None if there is none."""
+        p_type, p_offset, p_filesz = self._p_idx
         for index in range(self._e_phnum):
             self._f.seek(self._e_phoff + self._e_phentsize * index)
             try:
-                data = self._read(self._p_fmt)
+                header = self._read(self._p_fmt)
             except struct.error:
                 continue
-            if data[self._p_idx[0]] != 3:  # Not PT_INTERP.
-                continue
-            self._f.seek(data[self._p_idx[1]])
-            return os.fsdecode(self._f.read(data[self._p_idx[2]])).strip("\0")
+            if header[p_type] == _PT_INTERP:
+                self._f.seek(header[p_offset])
+                return os.fsdecode(self._f.read(header[p_filesz])).strip("\0")
         return None

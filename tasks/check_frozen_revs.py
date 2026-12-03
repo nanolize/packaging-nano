@@ -18,101 +18,62 @@ FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 FROZEN_RE = re.compile(r"frozen:\s*(\S+)")
 
 
-yaml = YAML(typ="rt")  # round-trip to preserve comments
+yaml = YAML(typ="rt")  # round-trip keeps the "# frozen: <tag>" comments
 
 
 def extract_frozen_tag(repo_node: Any) -> str | None:
-    if "rev" not in repo_node:
-        return None
-    rev_token = repo_node.ca.items.get("rev")
-    if not rev_token:
-        return None
-    comment_token = rev_token[2]
-    if not comment_token:
-        return None
-    m = FROZEN_RE.search(comment_token.value)
+    token = "rev" in repo_node and repo_node.ca.items.get("rev")
+    comment = token and token[2]
+    m = comment and FROZEN_RE.search(comment.value)
     return m.group(1) if m else None
 
 
 async def resolve_tag_via_git(repo: str, tag: str) -> str | None:
-    """
-    Resolve tag to commit SHA using ls-remote.
-    Handles annotated tags via ^{}.
-    """
     proc = await asyncio.create_subprocess_exec(
         "git",
         "ls-remote",
         "--tags",
         repo,
-        tag,  # non-annotated tag
-        f"{tag}^{{}}",  # annotated tag
+        tag,
+        f"{tag}^{{}}",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
-
     stdout, _ = await proc.communicate()
-
     if proc.returncode != 0:
         return None
-
-    lines = [
-        sline.split()
-        for line in stdout.decode().splitlines()
-        if (sline := line.strip())
-    ]
-
-    if not lines:
-        return None
-
-    # Prefer dereferenced annotated tag
-    for sha, ref in lines:
-        if ref.endswith("^{}"):
-            return sha
-
-    # Fallback: lightweight tag
-    return lines[0][0]
+    refs = [line.split() for line in stdout.decode().splitlines() if line.strip()]
+    # "^{}" is the commit an annotated tag points at; a lightweight tag has only itself.
+    peeled = [sha for sha, ref in refs if ref.endswith("^{}")]
+    return (peeled or [refs[0][0]])[0] if refs else None
 
 
 async def validate_repo(repo_node: Any) -> list[str]:
-    errors: list[str] = []
-
     repo = repo_node.get("repo")
     rev = repo_node.get("rev")
-
     if not repo or not rev:
-        return errors
-
+        return []
     if not FULL_SHA_RE.fullmatch(rev):
-        errors.append(f"{repo}: rev '{rev}' is not a full 40-char SHA")
-        return errors
-
+        return [f"{repo}: rev '{rev}' is not a full 40-char SHA"]
     tag = extract_frozen_tag(repo_node)
     if not tag:
-        return errors  # not frozen
-
+        return []
     tag_sha = await resolve_tag_via_git(repo, tag)
-
     if tag_sha is None:
-        errors.append(f"{repo}: release tag {tag!r} not found on GitHub")
-        return errors
-
+        return [f"{repo}: release tag {tag!r} not found on GitHub"]
     if tag_sha != rev:
-        errors.append(f"{repo}: tag {tag!r} resolves to {tag_sha}, expected {rev}")
-
-    return errors
+        return [f"{repo}: tag {tag!r} resolves to {tag_sha}, expected {rev}"]
+    return []
 
 
 async def main_async(repos: Any) -> int:
-    tasks = [validate_repo(repo) for repo in repos]
-    results = await asyncio.gather(*tasks)
+    results = await asyncio.gather(*map(validate_repo, repos))
     errors = [err for group in results for err in group]
-
     if errors:
         print("Frozen rev validation failed:")
         for err in errors:
             print(f"  - {err}")
-        return 1
-    return 0
+    return int(bool(errors))
 
 
 def main() -> int:
@@ -124,14 +85,10 @@ def main() -> int:
         type=Path,
         help="File to validate (path to .pre-commit-config.yaml)",
     )
-    args = parser.parse_args()
-    path = args.file
+    path = parser.parse_args().file
     if not path.exists():
         return 2
-
-    data = yaml.load(path)
-    repos = data.get("repos", [])
-    return asyncio.run(main_async(repos))
+    return asyncio.run(main_async(yaml.load(path).get("repos", [])))
 
 
 if __name__ == "__main__":
