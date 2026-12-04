@@ -1,6 +1,6 @@
 .. important::
 
-   This repository is a `nanolized <https://nanolize.github.io/nanolize-project-page/>`_ rewrite of `pypa/packaging <https://github.com/pypa/packaging/tree/284ff8900e59115dc86f85ca4e9d87d95e7dbc75>`_ (``284ff890``).
+   This repository is a `nanolized <https://nvlabs.github.io/nanolize/>`_ rewrite of `pypa/packaging <https://github.com/pypa/packaging/tree/284ff8900e59115dc86f85ca4e9d87d95e7dbc75>`_ (``284ff890``).
 
    **−47.5% rewritten tokens** (``124,295 → 65,244``) · **31 / 31 capabilities kept** (``scope=all``) · **123 / 123 frozen behavior checks pass** · **2 / 2 installation checks pass**
 
